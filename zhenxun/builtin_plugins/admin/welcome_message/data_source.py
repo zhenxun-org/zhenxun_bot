@@ -220,7 +220,7 @@ class Manager:
             return None
         if idx is not None:
             key_list = list(json_data.keys())
-            if idx < 0 or idx > len(key_list):
+            if idx < 0 or idx >= len(key_list):
                 return None
             return UniMessage().load(json_data[key_list[idx]]["message"])
         else:
