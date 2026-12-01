@@ -13,6 +13,10 @@ from zhenxun.services.db_context import with_db_timeout
 from zhenxun.services.message_load import is_db_unhealthy
 
 
+class ChatHistoryRankQueryTimeout(TimeoutError):
+    """Raised when a chat-history rank query cannot run within its time budget."""
+
+
 @dataclass(frozen=True, slots=True)
 class GroupMemberSnapshot:
     id: int
@@ -62,7 +66,7 @@ _USER_NAME_CACHE = BoundedTTLCache[str, str](
 )
 _CHAT_RANK_CACHE = BoundedTTLCache[str, tuple[tuple[str, int], ...]](
     "hot_chat_history_rank",
-    ttl_seconds=20,
+    ttl_seconds=60,
     max_items=512,
 )
 _CHAT_FIRST_MSG_CACHE = BoundedTTLCache[str, tuple[datetime | None]](
@@ -85,6 +89,8 @@ _STATISTICS_LOCKS: dict[str, asyncio.Lock] = {}
 _MAX_LOCK_POOL_SIZE = 4096
 _MEMBER_DB_TIMEOUT = 2.0
 _AGGREGATE_DB_TIMEOUT = 3.0
+_CHAT_RANK_DB_TIMEOUT = 6.0
+_CHAT_RANK_CACHE_BUCKET_SECONDS = 60
 
 
 async def _read_or_default(
@@ -424,8 +430,9 @@ def _datetime_key(value: datetime | None) -> str:
 def _date_scope_key(date_scope: tuple[datetime, datetime] | None) -> str:
     if not date_scope:
         return ""
-    end_bucket = int(date_scope[1].timestamp() // 20)
-    return f"{_datetime_key(date_scope[0])}..bucket:{end_bucket}"
+    start_bucket = int(date_scope[0].timestamp() // _CHAT_RANK_CACHE_BUCKET_SECONDS)
+    end_bucket = int(date_scope[1].timestamp() // _CHAT_RANK_CACHE_BUCKET_SECONDS)
+    return f"bucket:{start_bucket}..{end_bucket}"
 
 
 async def get_chat_history_rank_cached(
@@ -447,7 +454,7 @@ async def get_chat_history_rank_cached(
             return list(cached)
 
         if is_db_unhealthy():
-            return []
+            raise ChatHistoryRankQueryTimeout("database is temporarily unavailable")
         order_prefix = "-" if order == "DESC" else ""
         query: Any = model.filter(group_id=gid) if gid else model
         if date_scope:
@@ -456,18 +463,22 @@ async def get_chat_history_rank_cached(
                 date_scope[1].isoformat(" "),
             )
             query = query.filter(create_time__range=filter_scope)
-        rows = await _read_or_default(
-            query.annotate(count=Count("user_id"))
-            .order_by(f"{order_prefix}count")
-            .group_by("user_id")
-            .limit(limit)
-            .values_list("user_id", "count"),
-            timeout=_AGGREGATE_DB_TIMEOUT,
-            operation="hot_query_cache.get_chat_history_rank",
-            default=(),
-        )
+        try:
+            rows = await with_db_timeout(
+                query.annotate(count=Count("user_id"))
+                .order_by(f"{order_prefix}count")
+                .group_by("user_id")
+                .limit(limit)
+                .values_list("user_id", "count"),
+                timeout=_CHAT_RANK_DB_TIMEOUT,
+                operation="hot_query_cache.get_chat_history_rank",
+                source="hot_query_cache",
+            )
+        except (TimeoutError, asyncio.TimeoutError) as exc:
+            raise ChatHistoryRankQueryTimeout from exc
         result = tuple((str(user_id), int(count)) for user_id, count in rows)
-        await _CHAT_RANK_CACHE.set(key, result)
+        if result:
+            await _CHAT_RANK_CACHE.set(key, result)
         return list(result)
 
 
