@@ -6,7 +6,7 @@ import random
 
 from nonebot.adapters import Bot
 from nonebot.exception import ActionFailed
-from nonebot_plugin_alconna import At, UniMessage
+from nonebot_plugin_alconna import At, Text, UniMessage
 from nonebot_plugin_uninfo import Uninfo
 import ujson as json
 
@@ -295,14 +295,22 @@ class GroupManager:
             return
         cls._flmt.start_cd(session.group.id)
         if json_data := cls.__get_welcome_data(session):
-            key = random.choice([k for k in json_data.keys() if json_data[k]["status"]])
-            welcome_data = json_data[key]
-            msg_list = UniMessage().load(welcome_data["message"])
-            if welcome_data["at"]:
-                msg_list.insert(0, At("user", user_id))
-            logger.info("发送群欢迎消息...", "入群检测", session=session)
-            if msg_list:
-                await MessageUtils.build_message(msg_list).finish()  # type: ignore
+            active_keys = [k for k in json_data.keys() if json_data[k]["status"]]
+            if active_keys:
+                key = random.choice(active_keys)
+                welcome_data = json_data[key]
+                msg_list = UniMessage().load(welcome_data["message"])
+                if welcome_data["at"]:
+                    if msg_list:
+                        if isinstance(msg_list[0], Text):
+                            if not msg_list[0].text.startswith((" ", "\n")):
+                                msg_list[0] = Text(f" {msg_list[0].text}")
+                        else:
+                            msg_list.insert(0, Text(" "))
+                    msg_list.insert(0, At("user", user_id))
+                logger.info("发送群欢迎消息...", "入群检测", session=session)
+                if msg_list:
+                    await MessageUtils.build_message(msg_list).finish()  # type: ignore
         image = DEFAULT_IMAGE_PATH / random.choice(os.listdir(DEFAULT_IMAGE_PATH))
         await MessageUtils.build_message(
             [
