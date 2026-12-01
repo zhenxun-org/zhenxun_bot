@@ -21,7 +21,11 @@ from zhenxun.configs.utils import Command, PluginExtraData, RegisterConfig
 from zhenxun.models.chat_history import ChatHistory
 from zhenxun.models.friend_user import FriendUser
 from zhenxun.services import avatar_service
-from zhenxun.services.hot_query_cache import get_group_member_map, get_member_names
+from zhenxun.services.hot_query_cache import (
+    ChatHistoryRankQueryTimeout,
+    get_group_member_map,
+    get_member_names,
+)
 from zhenxun.services.log import logger
 from zhenxun.ui.models import ImageCell, TextCell
 from zhenxun.utils.enum import PluginType
@@ -123,9 +127,15 @@ async def _(
     if has_group_context and not show_quit_member:
         fetch_count = count.result * 2
 
-    raw_rank_data = await ChatHistory.get_group_msg_rank(
-        group_id, fetch_count, "DES" if arparma.find("des") else "DESC", date_scope
-    )
+    try:
+        raw_rank_data = await ChatHistory.get_group_msg_rank(
+            group_id,
+            fetch_count,
+            "DES" if arparma.find("des") else "DESC",
+            date_scope,
+        )
+    except ChatHistoryRankQueryTimeout:
+        await MessageUtils.build_message("统计查询超时，请稍后重试...").finish()
 
     if raw_rank_data:
         rank_data = cast(list[tuple[str, int]], raw_rank_data)
