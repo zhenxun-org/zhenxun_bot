@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, WebSocket, status
 from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError, jwt
 from nonebot.utils import run_sync
@@ -21,6 +21,9 @@ ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 30
 DB_BUSY_MESSAGE = "数据库繁忙，请稍后再试"
 WEBUI_DB_TIMEOUT = 3.0
+WS_AUTH_SUBPROTOCOL = "zhenxun-webui"
+"""WebSocket 鉴权子协议标识
+前端连接方式: new WebSocket(url, [WS_AUTH_SUBPROTOCOL, token])"""
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="api/login")
 
@@ -131,30 +134,64 @@ def create_token(user: User, expires_delta: timedelta | None = None):
     )
 
 
+def verify_token(token: str | None) -> bool:
+    """校验 WebUI token（签名、过期时间、用户名）
+
+    参数:
+        token: JWT
+
+    返回:
+        bool: token 是否有效
+    """
+    if not token:
+        return False
+    try:
+        payload = jwt.decode(
+            token, Config.get_config("web-ui", "secret"), algorithms=[ALGORITHM]
+        )
+    except JWTError:
+        return False
+    username = payload.get("sub")
+    return bool(username) and get_user(username) is not None
+
+
 def authentication():
     """权限验证
 
     异常:
-        JWTError: JWTError
         HTTPException: HTTPException
     """
 
     # if token not in token_data["token"]:
     def inner(token: str = Depends(oauth2_scheme)):
-        try:
-            payload = jwt.decode(
-                token, Config.get_config("web-ui", "secret"), algorithms=[ALGORITHM]
-            )
-            username, _ = payload.get("sub"), payload.get("exp")
-            user = get_user(username)  # type: ignore
-            if user is None:
-                raise JWTError
-        except JWTError:
+        if not verify_token(token):
             raise HTTPException(
                 status_code=400, detail="登录验证失败或已失效, 踢出房间!"
             )
 
     return Depends(inner)
+
+
+async def accept_authenticated_websocket(websocket: WebSocket) -> bool:
+    """校验 token 后再接受 WebSocket 连接
+
+    浏览器的 WebSocket 无法设置 Authorization 头，token 通过子协议传递:
+    new WebSocket(url, ["zhenxun-webui", token])
+
+    参数:
+        websocket: WebSocket
+
+    返回:
+        bool: 是否已接受连接，校验失败时已拒绝握手
+    """
+    offered: list[str] = websocket.scope.get("subprotocols") or []
+    token = next((p for p in offered if p != WS_AUTH_SUBPROTOCOL), None)
+    if not verify_token(token):
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        return False
+    subprotocol = WS_AUTH_SUBPROTOCOL if WS_AUTH_SUBPROTOCOL in offered else token
+    await websocket.accept(subprotocol=subprotocol)
+    return True
 
 
 def _get_dir_size(dir_path: Path) -> float:
