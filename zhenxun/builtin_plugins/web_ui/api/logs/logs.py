@@ -3,6 +3,7 @@ from loguru import logger
 from nonebot.utils import escape_tag
 from starlette.websockets import WebSocket, WebSocketDisconnect, WebSocketState
 
+from ...utils import accept_authenticated_websocket
 from .log_manager import LOG_STORAGE, ensure_log_sink_started, stop_log_sink_if_idle
 
 router = APIRouter()
@@ -10,7 +11,8 @@ router = APIRouter()
 
 @router.websocket("/logs")
 async def system_logs_realtime(websocket: WebSocket):
-    await websocket.accept()
+    if not await accept_authenticated_websocket(websocket):
+        return
     await ensure_log_sink_started()
 
     async def log_listener(log: str):

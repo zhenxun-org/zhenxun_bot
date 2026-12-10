@@ -18,6 +18,13 @@ driver = nonebot.get_driver()
 
 port = driver.config.port
 
+ALREADY_CONFIGURED_MESSAGE = "配置已存在，请先删除DB_URL内容和前端密码再进行设置。"
+
+
+def _is_configured() -> bool:
+    """是否已完成初始配置，完成后首次配置相关接口不再开放"""
+    return bool(Config.get_config("web-ui", "password") or BotConfig.db_url)
+
 
 @router.post(
     "/set_configure",
@@ -27,9 +34,8 @@ port = driver.config.port
 )
 async def _(setting: Setting) -> Result:
     global port
-    password = Config.get_config("web-ui", "password")
-    if password or BotConfig.db_url:
-        return Result.fail("配置已存在，请先删除DB_URL内容和前端密码再进行设置。")
+    if _is_configured():
+        return Result.fail(ALREADY_CONFIGURED_MESSAGE)
     env_file = Path() / ".env.example"
     if not env_file.exists():
         return Result.fail("基础配置文件.env.example不存在。")
@@ -83,6 +89,8 @@ async def _(setting: Setting) -> Result:
     description="设置基础配置",
 )
 async def _(db_url: str) -> Result:
+    if _is_configured():
+        return Result.fail(ALREADY_CONFIGURED_MESSAGE)
     result = await test_db_connection(db_url)
     if isinstance(result, str):
         return Result.fail(result)

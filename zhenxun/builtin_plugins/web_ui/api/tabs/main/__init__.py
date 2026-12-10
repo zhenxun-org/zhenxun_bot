@@ -16,7 +16,12 @@ from zhenxun.utils.platform import PlatformUtils
 
 from ....base_model import Result
 from ....config import QueryDateType
-from ....utils import DB_BUSY_MESSAGE, authentication, get_system_status
+from ....utils import (
+    DB_BUSY_MESSAGE,
+    accept_authenticated_websocket,
+    authentication,
+    get_system_status,
+)
 from .data_source import ApiDataSource
 from .model import (
     ActiveGroup,
@@ -277,7 +282,8 @@ async def _(param: BotManageUpdateParam):
 
 @ws_router.websocket("/system_status")
 async def system_logs_realtime(websocket: WebSocket, sleep: int = 5):
-    await websocket.accept()
+    if not await accept_authenticated_websocket(websocket):
+        return
     _SYSTEM_STATUS_CONNECTIONS.add(websocket)
     logger.debug("ws system_status is connect")
 

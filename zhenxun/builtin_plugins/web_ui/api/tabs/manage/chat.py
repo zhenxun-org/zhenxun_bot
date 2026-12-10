@@ -12,6 +12,7 @@ from zhenxun.models.group_member_info import GroupInfoUser
 from zhenxun.utils.depends import UserName
 
 from ....config import AVA_URL
+from ....utils import accept_authenticated_websocket
 from .model import Message, MessageItem
 
 driver = nonebot.get_driver()
@@ -37,7 +38,8 @@ async def _():
 @ws_router.websocket("/chat")
 async def _(websocket: WebSocket):
     global ws_conn
-    await websocket.accept()
+    if not await accept_authenticated_websocket(websocket):
+        return
     if not ws_conn or ws_conn.client_state != WebSocketState.CONNECTED:
         ws_conn = websocket
         try:
