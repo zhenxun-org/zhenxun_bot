@@ -75,7 +75,7 @@ def get_default_providers() -> list[dict[str, Any]]:
                 {"model_name": "gemini-3.1-flash-lite"},
                 {"model_name": "gemini-2.5-flash-image"},
                 {"model_name": "gemini-embedding-2"},
-                {"model_name": "gemini-3.1-flash-tts-preview"},
+                {"model_name": "gemini-3.8-flash-tts"},
             ],
         },
         {

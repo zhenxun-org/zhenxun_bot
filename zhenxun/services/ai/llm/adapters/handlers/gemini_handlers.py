@@ -1,6 +1,7 @@
 import base64
 import io
 import json
+import re
 from typing import Any
 import uuid
 import wave
@@ -971,6 +972,35 @@ class GeminiImageHandler(BaseImageHandler):
 class GeminiAudioHandler(BaseAudioHandler):
     """Gemini 文本转语音处理器"""
 
+    @staticmethod
+    def _uses_interactions(identity: ModelIdentity) -> bool:
+        return (
+            identity.model_name in {"gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"}
+            and (identity.api_base or "").rstrip("/")
+            == "https://generativelanguage.googleapis.com"
+            and not (identity.path_prefix or "").strip("/")
+        )
+
+    @staticmethod
+    def _dialogue_parts(text: str) -> list[dict[str, Any]]:
+        # Preserve the existing Speaker1:/Speaker2: syntax at the start of a line.
+        pieces = re.split(r"(?m)^[ \t]*(Speaker[12]):[ \t]*", text)
+        parts = []
+        for speaker, transcript in zip(
+            ["Speaker1", *pieces[1::2]], pieces[::2], strict=True
+        ):
+            if transcript.strip():
+                parts.append(
+                    {
+                        "type": "text",
+                        "text": transcript.strip(),
+                        "annotations": [
+                            {"type": "speech_metadata", "speaker": speaker}
+                        ],
+                    }
+                )
+        return parts
+
     def prepare_speech_request(
         self,
         adapter: BaseAdapter,
@@ -989,12 +1019,39 @@ class GeminiAudioHandler(BaseAudioHandler):
             or "Aoede"
         )
 
+        second_voice = config.gemini_options.second_voice
+        if self._uses_interactions(identity):
+            content: list[dict[str, Any]] = [{"type": "text", "text": input_text}]
+            voices: list[dict[str, str]] | dict[str, list[dict[str, str]]] = [
+                {"voice": voice}
+            ]
+            if config.gemini_options.multi_speaker and second_voice:
+                voices = {
+                    "speakers": [
+                        {"speaker": "Speaker1", "voice": voice},
+                        {"speaker": "Speaker2", "voice": second_voice},
+                    ]
+                }
+                content = self._dialogue_parts(input_text)
+                if not content:
+                    raise InvalidRequestException("Gemini TTS 对话不能为空")
+            return RequestData(
+                url=adapter.get_api_url(identity, "/v1beta/interactions"),
+                headers=adapter.get_base_headers(api_key),
+                body={
+                    "model": identity.model_name,
+                    "input": [{"type": "user_input", "content": content}],
+                    "response_format": {"type": "audio"},
+                    "generation_config": {"speech_config": voices},
+                },
+            )
+
         endpoint = getattr(adapter, "_get_gemini_endpoint")(identity, None)
         url = adapter.get_api_url(identity, endpoint)
         headers = adapter.get_base_headers(api_key)
 
         speech_config: dict[str, Any] = {}
-        if config.gemini_options.multi_speaker and config.gemini_options.second_voice:
+        if config.gemini_options.multi_speaker and second_voice:
             speech_config["multiSpeakerVoiceConfig"] = {
                 "speakerVoiceConfigs": [
                     {
@@ -1004,9 +1061,7 @@ class GeminiAudioHandler(BaseAudioHandler):
                     {
                         "speaker": "Speaker2",
                         "voiceConfig": {
-                            "prebuiltVoiceConfig": {
-                                "voiceName": config.gemini_options.second_voice
-                            }
+                            "prebuiltVoiceConfig": {"voiceName": second_voice}
                         },
                     },
                 ]
@@ -1033,27 +1088,47 @@ class GeminiAudioHandler(BaseAudioHandler):
         data = json.loads(resp_bytes)
         adapter.validate_response(data)
 
-        b64_data = ""
-        try:
-            b64_data = data["candidates"][0]["content"]["parts"][0]["inlineData"][
-                "data"
-            ]
-        except (KeyError, IndexError):
-            raise ResponseParseException("Gemini 响应中未找到音频数据", details=data)
-
-        audio_bytes = base64.b64decode(b64_data)
-
-        wav_io = io.BytesIO()
-        with wave.open(wav_io, "wb") as wav_file:
-            wav_file.setnchannels(1)
-            wav_file.setsampwidth(2)
-            wav_file.setframerate(24000)
-            wav_file.writeframes(audio_bytes)
+        if self._uses_interactions(identity):
+            b64_data = next(
+                (
+                    part["data"]
+                    for step in reversed(data.get("steps", []))
+                    if step.get("type") == "model_output"
+                    for part in reversed(step.get("content", []))
+                    if part.get("type") == "audio" and part.get("data")
+                ),
+                None,
+            )
+            if not b64_data:
+                raise ResponseParseException(
+                    "Gemini 响应中未找到音频数据", details=data
+                )
+            audio_bytes = base64.b64decode(b64_data)
+            # Unary Interactions returns a WAV file, not the legacy raw PCM.
+            if not (audio_bytes.startswith(b"RIFF") and audio_bytes[8:12] == b"WAVE"):
+                raise ResponseParseException("Gemini 响应未返回 WAV 音频")
+        else:
+            try:
+                b64_data = data["candidates"][0]["content"]["parts"][0]["inlineData"][
+                    "data"
+                ]
+            except (KeyError, IndexError) as exc:
+                raise ResponseParseException(
+                    "Gemini 响应中未找到音频数据", details=data
+                ) from exc
+            pcm_bytes = base64.b64decode(b64_data)
+            wav_io = io.BytesIO()
+            with wave.open(wav_io, "wb") as wav_file:
+                wav_file.setnchannels(1)
+                wav_file.setsampwidth(2)
+                wav_file.setframerate(24000)
+                wav_file.writeframes(pcm_bytes)
+            audio_bytes = wav_io.getvalue()
 
         from zhenxun.services.ai.core.messages import UsageInfo
 
         return AudioResponse(
-            audio_bytes=wav_io.getvalue(),
+            audio_bytes=audio_bytes,
             audio_format="wav",
             usage=UsageInfo(),
             model_name=identity.model_name,
