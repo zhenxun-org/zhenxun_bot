@@ -122,7 +122,7 @@ class DefaultModelsConfig(BaseModel):
 
     chat: str | None = Field(default="Gemini/gemini-3.5-flash")
     embedding: str | None = Field(default="Gemini/gemini-embedding-2")
-    tts: str | None = Field(default="Gemini/gemini-3.1-flash-tts-preview")
+    tts: str | None = Field(default="Gemini/gemini-3.8-flash-tts")
     image: str | None = Field(default="Gemini/gemini-2.5-flash-image")
     rerank: str | None = Field(default="siliconflow/BAAI/bge-reranker-v2-m3")
 
