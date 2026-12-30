@@ -89,6 +89,16 @@ def get_default_providers() -> list[dict[str, Any]]:
             ],
         },
         {
+            "name": "atlascloud",
+            "api_key": "YOUR_ATLASCLOUD_API_KEY",
+            "api_base": "https://api.atlascloud.ai",
+            "api_type": "openai",
+            "models": [
+                {"model_name": "deepseek-ai/deepseek-v4-flash"},
+                {"model_name": "deepseek-ai/deepseek-v4-pro"},
+            ],
+        },
+        {
             "name": "MiniMax",
             "api_key": "YOUR_API_KEY",
             "api_base": "https://api.minimaxi.com",
